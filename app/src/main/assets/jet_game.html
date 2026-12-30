@@ -1,0 +1,1488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NY Dogfight — Jet Combat over New York</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { overflow: hidden; background: #000; font-family: 'Segoe UI', monospace; }
+  canvas { display: block; }
+  #hud {
+    position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+    pointer-events: none; color: #0f0; z-index: 10;
+    text-shadow: 0 0 8px rgba(0,255,0,0.8);
+  }
+  #hud .corner { position: absolute; padding: 16px; font-size: 14px; line-height: 1.6; }
+  #hud .tl { top: 0; left: 0; }
+  #hud .tr { top: 0; right: 0; text-align: right; }
+  #hud .bl { bottom: 0; left: 0; }
+  #hud .br { bottom: 0; right: 0; text-align: right; }
+  #hud .big { font-size: 22px; font-weight: bold; }
+  #crosshair {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);
+    width: 40px; height: 40px; pointer-events: none; z-index: 11;
+  }
+  #crosshair::before, #crosshair::after {
+    content: ''; position: absolute; background: #0f0;
+    box-shadow: 0 0 6px #0f0;
+  }
+  #crosshair::before { left: 50%; top: 0; width: 2px; height: 100%; transform: translateX(-50%); }
+  #crosshair::after { top: 50%; left: 0; height: 2px; width: 100%; transform: translateY(-50%); }
+  #crosshair .ring {
+    position: absolute; inset: 8px; border: 2px solid #0f0; border-radius: 50%;
+    box-shadow: 0 0 6px #0f0;
+  }
+  #start-screen {
+    position: fixed; inset: 0; background: rgba(0,0,20,0.92); z-index: 100;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    color: #0f0; text-align: center; cursor: pointer;
+  }
+  #start-screen h1 { font-size: 48px; letter-spacing: 4px; margin-bottom: 8px;
+    text-shadow: 0 0 20px #0f0; }
+  #start-screen .sub { font-size: 18px; color: #0a0; margin-bottom: 32px; }
+  #start-screen .controls { font-size: 14px; color: #0a0; line-height: 2; margin-bottom: 32px; }
+  #start-screen .controls b { color: #0f0; display: inline-block; min-width: 140px; text-align: right; margin-right: 12px; }
+  #start-screen .go { font-size: 20px; animation: blink 1.2s infinite; }
+  @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
+  #start-screen.hidden { display: none; }
+  .warn { color: #f40 !important; text-shadow: 0 0 8px #f40 !important; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+
+<div id="start-screen">
+  <h1>✈ NY DOGFIGHT</h1>
+  <div class="sub">Air combat over Manhattan — PBR · GPU particles · Motion blur</div>
+  <div class="controls">
+    <div><b>Mouse</b> Steer / aim</div>
+    <div><b>W / S</b> Pitch down / up</div>
+    <div><b>A / D</b> Roll left / right</div>
+    <div><b>Q / E</b> Yaw left / right</div>
+    <div><b>Shift</b> Afterburner</div>
+    <div><b>Space</b> Fire guns</div>
+    <div><b>F</b> Launch missile</div>
+    <div><b>B</b> Barrel roll (dodge)</div>
+    <div><b>N</b> Nose dive (dive bombing)</div>
+  </div>
+  <div class="go">▶ CLICK TO FLY ◀</div>
+</div>
+
+<div id="hud">
+  <div class="corner tl">
+    <div class="big" id="hud-speed">SPD 0</div>
+    <div id="hud-alt">ALT 0 m</div>
+    <div id="hud-thr">THR 0%</div>
+  </div>
+  <div class="corner tr">
+    <div class="big" id="hud-hull">HULL 100%</div>
+    <div id="hud-enemies">ENEMIES 0</div>
+    <div id="hud-missiles">MSL 4</div>
+  </div>
+  <div class="corner bl" id="hud-msg"></div>
+  <div class="corner br" id="hud-sun"></div>
+</div>
+
+<div id="crosshair"><div class="ring"></div></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { AfterimagePass } from 'three/addons/postprocessing/AfterimagePass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+// =========================================================================
+//  RENDERER / SCENE / CAMERA
+// =========================================================================
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x8899bb, 0.00012);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.5, 60000);
+
+// =========================================================================
+//  SUN & SKY — physical sky color from sun position (Preetham-style)
+// =========================================================================
+const sunDir = new THREE.Vector3();
+// Start at late afternoon over Manhattan: sun low in the west
+let sunElevation = THREE.MathUtils.degToRad(18);   // radians above horizon
+let sunAzimuth   = THREE.MathUtils.degToRad(260);  // compass direction
+
+function updateSunDirection() {
+  const cosEl = Math.cos(sunElevation);
+  sunDir.set(
+    cosEl * Math.sin(sunAzimuth),
+    Math.sin(sunElevation),
+    cosEl * Math.cos(sunAzimuth)
+  ).normalize();
+}
+updateSunDirection();
+
+// Preetham-style analytic sky: computes zenith/horizon colors from sun elevation.
+// Returns { zenith, horizon, sunTint } as THREE.Color — physically motivated,
+// matches the real sky's Rayleigh scattering behaviour (blue day → orange sunset → dark night).
+function computeSkyColors(sunEl) {
+  const el = Math.max(sunEl, -0.12); // clamp below-horizon twilight
+  const dayFactor = THREE.MathUtils.smoothstep(el, -0.08, 0.25);   // 0=night 1=day
+  const sunsetFactor = Math.exp(-Math.pow((el - 0.02) / 0.09, 2)); // peaks at horizon
+
+  // Zenith: deep blue by day → near-black at night
+  const zenithDay   = new THREE.Color(0x2a5cb8);
+  const zenithNight = new THREE.Color(0x02040c);
+  const zenith = zenithNight.clone().lerp(zenithDay, dayFactor);
+
+  // Horizon: pale blue by day → orange/red at sunset → dark at night
+  const horizonDay    = new THREE.Color(0xb8cfe8);
+  const horizonSunset = new THREE.Color(0xff6a2a);
+  const horizonNight  = new THREE.Color(0x0a0e1c);
+  const horizon = horizonNight.clone().lerp(horizonDay, dayFactor)
+    .lerp(horizonSunset, sunsetFactor * 0.85);
+
+  // Sun tint: white by day → deep orange at sunset
+  const sunDay   = new THREE.Color(0xfff4e0);
+  const sunSet   = new THREE.Color(0xff7a33);
+  const sunTint = sunSet.clone().lerp(sunDay, THREE.MathUtils.smoothstep(el, 0.0, 0.35));
+
+  return { zenith, horizon, sunTint, dayFactor, sunsetFactor };
+}
+
+// Sky dome with gradient shader driven by sun position
+const skyUniforms = {
+  uSunDir:    { value: sunDir.clone() },
+  uZenith:    { value: new THREE.Color(0x2a5cb8) },
+  uHorizon:   { value: new THREE.Color(0xb8cfe8) },
+  uSunTint:   { value: new THREE.Color(0xfff4e0) },
+  uSunDisk:   { value: 1.0 },
+};
+const skyMat = new THREE.ShaderMaterial({
+  uniforms: skyUniforms,
+  side: THREE.BackSide,
+  depthWrite: false,
+  fog: false,
+  vertexShader: /* glsl */`
+    varying vec3 vWorldDir;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorldDir = normalize(wp.xyz - cameraPosition);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+      gl_Position.z = gl_Position.w; // push to far plane
+    }`,
+  fragmentShader: /* glsl */`
+    uniform vec3 uSunDir, uZenith, uHorizon, uSunTint;
+    uniform float uSunDisk;
+    varying vec3 vWorldDir;
+    void main() {
+      vec3 dir = normalize(vWorldDir);
+      float h = clamp(dir.y, -0.15, 1.0);
+      // gradient: horizon → zenith with pow falloff (Rayleigh-like)
+      float t = pow(clamp(h, 0.0, 1.0), 0.42);
+      vec3 col = mix(uHorizon, uZenith, t);
+      // below-horizon fade to horizon color
+      col = mix(uHorizon * 0.55, col, smoothstep(-0.15, 0.02, dir.y));
+      // sun glow around sun direction
+      float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
+      col += uSunTint * pow(sunAmt, 8.0) * 0.55;          // broad glow
+      col += uSunTint * pow(sunAmt, 220.0) * 2.2;         // tight halo
+      // sun disk
+      float disk = smoothstep(0.9993, 0.9997, sunAmt) * uSunDisk;
+      col += uSunTint * disk * 6.0;
+      // horizon haze band
+      float haze = exp(-abs(dir.y) * 14.0);
+      col = mix(col, uHorizon * 1.15 + uSunTint * 0.12 * pow(sunAmt, 3.0), haze * 0.35);
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(40000, 48, 24), skyMat);
+skyDome.frustumCulled = false;
+scene.add(skyDome);
+
+// Apply initial sky colors
+{
+  const sky = computeSkyColors(sunElevation);
+  skyUniforms.uZenith.value.copy(sky.zenith);
+  skyUniforms.uHorizon.value.copy(sky.horizon);
+  skyUniforms.uSunTint.value.copy(sky.sunTint);
+  scene.fog.color.copy(sky.horizon).multiplyScalar(0.9);
+}
+
+// =========================================================================
+//  LIGHTING — directional sun + hemisphere fill
+// =========================================================================
+const sunLight = new THREE.DirectionalLight(0xffffff, 3.0);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 1;
+sunLight.shadow.camera.far = 6000;
+const SC = 900;
+sunLight.shadow.camera.left = -SC;
+sunLight.shadow.camera.right = SC;
+sunLight.shadow.camera.top = SC;
+sunLight.shadow.camera.bottom = -SC;
+sunLight.shadow.bias = -0.0004;
+scene.add(sunLight);
+scene.add(sunLight.target);
+
+const hemiLight = new THREE.HemisphereLight(0xbdd7ff, 0x3a3a2a, 0.55);
+scene.add(hemiLight);
+const ambient = new THREE.AmbientLight(0x404060, 0.25);
+scene.add(ambient);
+
+function updateSun() {
+  updateSunDirection();
+  const sky = computeSkyColors(sunElevation);
+  skyUniforms.uSunDir.value.copy(sunDir);
+  skyUniforms.uZenith.value.copy(sky.zenith);
+  skyUniforms.uHorizon.value.copy(sky.horizon);
+  skyUniforms.uSunTint.value.copy(sky.sunTint);
+  skyUniforms.uSunDisk.value = sky.dayFactor > 0.02 ? 1.0 : 0.0;
+
+  sunLight.position.copy(sunDir).multiplyScalar(3000);
+  sunLight.color.copy(sky.sunTint);
+  sunLight.intensity = 0.15 + sky.dayFactor * 3.2;
+  hemiLight.intensity = 0.12 + sky.dayFactor * 0.55;
+  hemiLight.color.copy(sky.zenith).lerp(new THREE.Color(0xffffff), 0.5);
+  hemiLight.groundColor.set(0x2a2a22);
+  ambient.intensity = 0.08 + sky.dayFactor * 0.2;
+  scene.fog.color.copy(sky.horizon).multiplyScalar(0.85);
+}
+updateSun();
+
+// =========================================================================
+//  POST PROCESSING — motion blur (afterimage) + bloom
+// =========================================================================
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const afterimagePass = new AfterimagePass(0.82); // damp: higher = longer trails
+composer.addPass(afterimagePass);
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.5, 0.92);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// =========================================================================
+//  PBR ENVIRONMENT MAP (procedural, from sky colors)
+// =========================================================================
+function makeEnvMap() {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  const m = skyMat.clone();
+  m.uniforms = THREE.UniformsUtils.clone(skyMat.uniforms);
+  m.uniforms.uSunDir.value.copy(sunDir);
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), m);
+  envScene.add(dome);
+  const rt = pmrem.fromScene(envScene, 0.04);
+  pmrem.dispose();
+  return rt.texture;
+}
+let envMap = makeEnvMap();
+scene.environment = envMap;
+
+// =========================================================================
+//  MATERIALS — PBR
+// =========================================================================
+const MAT = {
+  jetBody: new THREE.MeshStandardMaterial({
+    color: 0x6a7480, metalness: 0.85, roughness: 0.32,
+    envMapIntensity: 1.1,
+  }),
+  jetAccent: new THREE.MeshStandardMaterial({
+    color: 0xb03a2a, metalness: 0.6, roughness: 0.4, envMapIntensity: 1.0,
+  }),
+  jetGlass: new THREE.MeshPhysicalMaterial({
+    color: 0x0a1a2a, metalness: 0.1, roughness: 0.05,
+    transmission: 0.85, transparent: true, opacity: 0.9,
+    envMapIntensity: 1.6, clearcoat: 1.0,
+  }),
+  jetDark: new THREE.MeshStandardMaterial({
+    color: 0x22262c, metalness: 0.7, roughness: 0.5,
+  }),
+  buildingGlass: new THREE.MeshStandardMaterial({
+    color: 0x8fa8c0, metalness: 0.9, roughness: 0.12, envMapIntensity: 1.4,
+  }),
+  buildingConcrete: new THREE.MeshStandardMaterial({
+    color: 0x9a958c, metalness: 0.05, roughness: 0.85,
+  }),
+  buildingDark: new THREE.MeshStandardMaterial({
+    color: 0x3a3f48, metalness: 0.4, roughness: 0.6,
+  }),
+  tankBody: new THREE.MeshStandardMaterial({
+    color: 0x4a5a3a, metalness: 0.5, roughness: 0.65,
+  }),
+  tankTrack: new THREE.MeshStandardMaterial({
+    color: 0x1a1a1a, metalness: 0.3, roughness: 0.9,
+  }),
+  enemyJet: new THREE.MeshStandardMaterial({
+    color: 0x5a2a2a, metalness: 0.8, roughness: 0.35, envMapIntensity: 1.0,
+  }),
+  missile: new THREE.MeshStandardMaterial({
+    color: 0x888888, metalness: 0.9, roughness: 0.25,
+  }),
+  ground: new THREE.MeshStandardMaterial({
+    color: 0x2e2e34, metalness: 0.1, roughness: 0.95,
+  }),
+  road: new THREE.MeshStandardMaterial({
+    color: 0x18181c, metalness: 0.05, roughness: 0.9,
+  }),
+};
+
+// =========================================================================
+//  GROUND & NEW YORK CITY (procedural, PBR)
+// =========================================================================
+const WORLD = 9000; // half-size of ground plane
+const cityGroup = new THREE.Group();
+scene.add(cityGroup);
+
+// Ground
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(WORLD * 2, WORLD * 2, 1, 1), MAT.ground);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+cityGroup.add(ground);
+
+// Hudson river strip (west) and East river (east)
+const riverMat = new THREE.MeshStandardMaterial({
+  color: 0x1a2a3a, metalness: 0.6, roughness: 0.15, envMapIntensity: 1.2,
+});
+const hudson = new THREE.Mesh(new THREE.PlaneGeometry(700, WORLD * 2), riverMat);
+hudson.rotation.x = -Math.PI / 2;
+hudson.position.set(-2600, 0.5, 0);
+cityGroup.add(hudson);
+const eastRiver = new THREE.Mesh(new THREE.PlaneGeometry(500, WORLD * 2), riverMat);
+eastRiver.rotation.x = -Math.PI / 2;
+eastRiver.position.set(2400, 0.5, 0);
+cityGroup.add(eastRiver);
+
+// Central park strip
+const parkMat = new THREE.MeshStandardMaterial({ color: 0x2e4a2a, roughness: 0.95 });
+const park = new THREE.Mesh(new THREE.PlaneGeometry(500, 3400), parkMat);
+park.rotation.x = -Math.PI / 2;
+park.position.set(300, 0.6, -400);
+cityGroup.add(park);
+
+// --- Procedural Manhattan building grid ---
+// Deterministic PRNG so the city looks the same every load
+let seed = 1337;
+function rand() { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; }
+
+const buildingGeoms = [];
+const dummy = new THREE.Object3D();
+
+// Generate building instances: [x, z, w, d, h, rotY, matType]
+const buildings = [];
+const BLOCK = 220;      // city block pitch
+const GRID = 22;        // grid half-extent → 45x45 blocks
+for (let gx = -GRID; gx <= GRID; gx++) {
+  for (let gz = -GRID; gz <= GRID; gz++) {
+    const x = gx * BLOCK;
+    const z = gz * BLOCK;
+    // Keep rivers clear
+    if (x < -2200 || x > 2100) continue;
+    // Central park clear
+    if (x > 0 && x < 600 && z > -2200 && z < 1400) continue;
+    // Downtown density falloff (taller near center-south)
+    const distC = Math.hypot(x - 200, z + 1200);
+    const downtown = Math.max(0, 1 - distC / 3500);
+    const nBuildings = 1 + Math.floor(rand() * 3);
+    for (let b = 0; b < nBuildings; b++) {
+      const w = 40 + rand() * 90;
+      const d = 40 + rand() * 90;
+      const hBase = 30 + rand() * 120;
+      const h = hBase * (0.4 + downtown * 3.2) * (rand() < 0.06 ? 2.6 : 1.0);
+      const ox = (rand() - 0.5) * (BLOCK - Math.max(w, d) - 30);
+      const oz = (rand() - 0.5) * (BLOCK - Math.max(w, d) - 30);
+      buildings.push({
+        x: x + ox, z: z + oz, w, d, h,
+        rotY: (rand() < 0.85) ? 0 : Math.PI / 2,
+        mat: rand() < 0.55 ? 'glass' : (rand() < 0.5 ? 'concrete' : 'dark'),
+      });
+    }
+  }
+}
+
+// Build instanced meshes per material type
+for (const type of ['glass', 'concrete', 'dark']) {
+  const list = buildings.filter(b => b.mat === type);
+  if (!list.length) continue;
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  geo.translate(0, 0.5, 0); // pivot at base
+  const mat = type === 'glass' ? MAT.buildingGlass
+    : type === 'concrete' ? MAT.buildingConcrete : MAT.buildingDark;
+  const inst = new THREE.InstancedMesh(geo, mat, list.length);
+  inst.castShadow = true;
+  inst.receiveShadow = true;
+  list.forEach((b, i) => {
+    dummy.position.set(b.x, 0, b.z);
+    dummy.rotation.set(0, b.rotY, 0);
+    dummy.scale.set(b.w, b.h, b.d);
+    dummy.updateMatrix();
+    inst.setMatrixAt(i, dummy.matrix);
+  });
+  inst.instanceMatrix.needsUpdate = true;
+  cityGroup.add(inst);
+}
+
+// Rooftop red beacon lights on tallest buildings (emissive points)
+{
+  const tall = buildings.filter(b => b.h > 260).slice(0, 60);
+  const beaconGeo = new THREE.BufferGeometry();
+  const pos = new Float32Array(tall.length * 3);
+  tall.forEach((b, i) => {
+    pos[i*3] = b.x; pos[i*3+1] = b.h + 2; pos[i*3+2] = b.z;
+  });
+  beaconGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const beaconMat = new THREE.PointsMaterial({
+    color: 0xff2a2a, size: 6, sizeAttenuation: true,
+    transparent: true, opacity: 0.9,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  cityGroup.add(new THREE.Points(beaconGeo, beaconMat));
+}
+
+// Street lights: emissive strips along main avenues (cheap: one big points cloud)
+{
+  const pts = [];
+  for (let gx = -GRID; gx <= GRID; gx += 2) {
+    for (let gz = -GRID; gz <= GRID; gz++) {
+      const x = gx * BLOCK;
+      const z = gz * BLOCK;
+      if (x < -2200 || x > 2100) continue;
+      if (rand() < 0.7) pts.push(x + BLOCK/2, 8, z);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  const mat = new THREE.PointsMaterial({
+    color: 0xffb060, size: 10, sizeAttenuation: true,
+    transparent: true, opacity: 0.85,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  cityGroup.add(new THREE.Points(geo, mat));
+}
+
+// =========================================================================
+//  JET MODEL (PBR, built from primitives)
+// =========================================================================
+function buildJet(bodyMat, accentMat) {
+  const g = new THREE.Group();
+
+  // Fuselage
+  const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.4, 14, 16), bodyMat);
+  fuselage.rotation.x = Math.PI / 2;
+  fuselage.position.z = 0;
+  fuselage.castShadow = true;
+  g.add(fuselage);
+
+  // Nose cone
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(1.1, 5, 16), bodyMat);
+  nose.rotation.x = -Math.PI / 2;
+  nose.position.z = -9.5;
+  nose.castShadow = true;
+  g.add(nose);
+
+  // Canopy
+  const canopy = new THREE.Mesh(new THREE.SphereGeometry(1.15, 16, 12, 0, Math.PI*2, 0, Math.PI/2), MAT.jetGlass);
+  canopy.scale.set(1, 0.72, 2.1);
+  canopy.position.set(0, 0.85, -3.2);
+  g.add(canopy);
+
+  // Wings (swept)
+  const wingGeo = new THREE.BoxGeometry(1, 0.22, 5.4);
+  const wingR = new THREE.Mesh(wingGeo, bodyMat);
+  wingR.position.set(5.6, -0.2, 1.6);
+  wingR.rotation.y = -0.42;
+  wingR.rotation.z = -0.06;
+  wingR.castShadow = true;
+  g.add(wingR);
+  const wingL = wingR.clone();
+  wingL.position.x = -5.6;
+  wingL.rotation.y = 0.42;
+  wingL.rotation.z = 0.06;
+  g.add(wingL);
+
+  // Wingtip accent stripes
+  const tipGeo = new THREE.BoxGeometry(0.5, 0.26, 2.2);
+  const tipR = new THREE.Mesh(tipGeo, accentMat);
+  tipR.position.set(9.4, -0.2, 2.6);
+  tipR.rotation.y = -0.42;
+  g.add(tipR);
+  const tipL = tipR.clone();
+  tipL.position.x = -9.4;
+  tipL.rotation.y = 0.42;
+  g.add(tipL);
+
+  // Tail fins
+  const finGeo = new THREE.BoxGeometry(0.22, 3.4, 2.6);
+  const finR = new THREE.Mesh(finGeo, bodyMat);
+  finR.position.set(1.6, 1.8, 5.6);
+  finR.rotation.z = -0.24;
+  finR.castShadow = true;
+  g.add(finR);
+  const finL = finR.clone();
+  finL.position.x = -1.6;
+  finL.rotation.z = 0.24;
+  g.add(finL);
+
+  // Horizontal stabilizers
+  const stabGeo = new THREE.BoxGeometry(4.4, 0.18, 2.0);
+  const stabR = new THREE.Mesh(stabGeo, bodyMat);
+  stabR.position.set(2.6, 0.1, 6.2);
+  stabR.rotation.y = -0.3;
+  g.add(stabR);
+  const stabL = stabR.clone();
+  stabL.position.x = -2.6;
+  stabL.rotation.y = 0.3;
+  g.add(stabL);
+
+  // Engine nozzles (emissive when afterburner)
+  const nozzleMat = new THREE.MeshStandardMaterial({
+    color: 0x1a1a1a, metalness: 0.9, roughness: 0.3,
+    emissive: 0xff5a1a, emissiveIntensity: 0,
+  });
+  const nozzleGeo = new THREE.CylinderGeometry(0.85, 1.0, 1.6, 12);
+  const nozzleR = new THREE.Mesh(nozzleGeo, nozzleMat);
+  nozzleR.rotation.x = Math.PI / 2;
+  nozzleR.position.set(1.1, 0, 7.4);
+  g.add(nozzleR);
+  const nozzleL = nozzleR.clone();
+  nozzleL.position.x = -1.1;
+  g.add(nozzleL);
+
+  // Afterburner flames (additive cones, scaled by throttle)
+  const flameMat = new THREE.MeshBasicMaterial({
+    color: 0x66aaff, transparent: true, opacity: 0.85,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  const flameGeo = new THREE.ConeGeometry(0.7, 5, 10);
+  const flameR = new THREE.Mesh(flameGeo, flameMat);
+  flameR.rotation.x = Math.PI / 2;
+  flameR.position.set(1.1, 0, 10.4);
+  g.add(flameR);
+  const flameL = flameR.clone();
+  flameL.position.x = -1.1;
+  g.add(flameL);
+
+  g.userData = { nozzleMat, flameR, flameL, flameMat };
+  return g;
+}
+
+// Player jet
+const playerJet = buildJet(MAT.jetBody, MAT.jetAccent);
+scene.add(playerJet);
+
+// =========================================================================
+//  FLIGHT MODEL (arcade)
+// =========================================================================
+const flight = {
+  pos: new THREE.Vector3(0, 420, 2600),
+  quat: new THREE.Quaternion(),
+  speed: 180,          // m/s
+  throttle: 0.6,       // 0..1
+  afterburner: false,
+  velocity: new THREE.Vector3(0, 0, -180),
+  angularVel: new THREE.Vector3(), // pitch, yaw, roll rates (local)
+  hull: 100,
+  missiles: 4,
+  gunHeat: 0,
+  barrelRollT: 0,      // >0 while barrel rolling
+  barrelRollDir: 1,
+  noseDiveT: 0,
+  alive: true,
+};
+// Start facing north (-Z), slightly nose down toward the city
+flight.quat.setFromEuler(new THREE.Euler(-0.06, Math.PI, 0, 'YXZ'));
+
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'KeyB' && flight.barrelRollT <= 0 && flight.alive) {
+    flight.barrelRollT = 1.1;
+    flight.barrelRollDir = keys['KeyA'] ? -1 : 1;
+  }
+  if (e.code === 'KeyF' && flight.alive) firePlayerMissile();
+  if (['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)) e.preventDefault();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+let mouseDX = 0, mouseDY = 0;
+addEventListener('mousemove', e => {
+  if (document.pointerLockElement) {
+    mouseDX += e.movementX;
+    mouseDY += e.movementY;
+  }
+});
+
+const MAX_SPEED = 320, MIN_SPEED = 90, AB_SPEED = 460;
+
+function updateFlight(dt) {
+  if (!flight.alive) return;
+
+  // --- Throttle ---
+  const thrUp = keys['ShiftLeft'] || keys['ShiftRight'];
+  flight.afterburner = thrUp;
+  const targetThr = thrUp ? 1.0 : (keys['KeyW'] ? 0.85 : 0.6);
+  flight.throttle += (targetThr - flight.throttle) * Math.min(1, dt * 1.5);
+  const targetSpeed = flight.afterburner ? AB_SPEED : THREE.MathUtils.lerp(MIN_SPEED, MAX_SPEED, flight.throttle);
+  flight.speed += (targetSpeed - flight.speed) * Math.min(1, dt * 0.8);
+
+  // --- Angular control ---
+  const pitchInput = (keys['KeyS'] ? 1 : 0) - (keys['KeyW'] ? 1 : 0) + mouseDY * 0.0022;
+  const rollInput  = (keys['KeyA'] ? 1 : 0) - (keys['KeyD'] ? 1 : 0);
+  const yawInput   = (keys['KeyQ'] ? 1 : 0) - (keys['KeyE'] ? 1 : 0) - mouseDX * 0.0016;
+  mouseDX = 0; mouseDY = 0;
+
+  const agility = THREE.MathUtils.clamp(flight.speed / 200, 0.55, 1.4);
+  const targetPitch = THREE.MathUtils.clamp(pitchInput, -1, 1) * 1.5 * agility;
+  const targetYaw   = THREE.MathUtils.clamp(yawInput, -1, 1) * 0.9 * agility;
+  let targetRoll = rollInput * 2.6;
+
+  // Barrel roll overrides roll
+  if (flight.barrelRollT > 0) {
+    flight.barrelRollT -= dt;
+    targetRoll = flight.barrelRollDir * 13.0;
+    // slight altitude loss during roll
+  }
+  // Nose dive assist: pitch down hard
+  if (keys['KeyN']) {
+    flight.noseDiveT = 0.6;
+  }
+  if (flight.noseDiveT > 0) {
+    flight.noseDiveT -= dt;
+  }
+
+  flight.angularVel.x += (targetPitch - flight.angularVel.x) * Math.min(1, dt * 6);
+  flight.angularVel.y += (targetYaw   - flight.angularVel.y) * Math.min(1, dt * 6);
+  flight.angularVel.z += (targetRoll  - flight.angularVel.z) * Math.min(1, dt * 8);
+
+  if (flight.noseDiveT > 0) {
+    flight.angularVel.x += 2.2 * dt * 6; // force nose down
+  }
+
+  // Auto-level roll slightly when no input (arcade friendliness)
+  if (rollInput === 0 && flight.barrelRollT <= 0) {
+    flight.angularVel.z *= (1 - Math.min(1, dt * 1.2));
+  }
+
+  // Apply local rotations
+  const euler = new THREE.Euler(
+    flight.angularVel.x * dt,
+    flight.angularVel.y * dt,
+    flight.angularVel.z * dt, 'XYZ');
+  const dq = new THREE.Quaternion().setFromEuler(euler);
+  flight.quat.multiply(dq).normalize();
+
+  // --- Velocity along jet forward (-Z local) ---
+  const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(flight.quat);
+  // Gravity effect: nose up trades speed, nose down gains speed
+  const climb = forward.y;
+  flight.speed -= climb * 90 * dt;
+  flight.speed = THREE.MathUtils.clamp(flight.speed, 60, AB_SPEED + 40);
+
+  flight.velocity.copy(forward).multiplyScalar(flight.speed);
+  flight.pos.addScaledVector(flight.velocity, dt);
+
+  // Ground collision
+  if (flight.pos.y < 6) {
+    if (flight.alive) explode(flight.pos.clone(), 60, 0xff8833);
+    flight.alive = false;
+    flight.hull = 0;
+    showMsg('💥 SHOT DOWN — press R to restart', true);
+  }
+  // Ceiling
+  if (flight.pos.y > 3500) { flight.pos.y = 3500; }
+
+  // World bounds soft push back
+  const R = WORLD - 400;
+  if (Math.abs(flight.pos.x) > R || Math.abs(flight.pos.z) > R) {
+    const toCenter = new THREE.Vector3(-flight.pos.x, 0, -flight.pos.z).normalize();
+    flight.pos.addScaledVector(toCenter, dt * 400);
+  }
+
+  // Sync mesh
+  playerJet.position.copy(flight.pos);
+  playerJet.quaternion.copy(flight.quat);
+
+  // Afterburner visuals
+  const ud = playerJet.userData;
+  const ab = flight.afterburner ? 1 : 0;
+  ud.nozzleMat.emissiveIntensity += (ab * 3 - ud.nozzleMat.emissiveIntensity) * Math.min(1, dt * 8);
+  const flameScale = 0.4 + flight.throttle * 0.6 + ab * 0.9 + Math.random() * 0.12;
+  ud.flameR.scale.set(1, flameScale, 1);
+  ud.flameL.scale.set(1, flameScale, 1);
+  ud.flameMat.opacity = 0.35 + flight.throttle * 0.35 + ab * 0.3;
+  ud.flameMat.color.set(ab ? 0x88bbff : 0x4488dd);
+
+  // Camera chase (with slight lag + look-ahead)
+  const camOffset = new THREE.Vector3(0, 3.2, 15).applyQuaternion(flight.quat);
+  const camTarget = flight.pos.clone().add(camOffset);
+  camera.position.lerp(camTarget, Math.min(1, dt * 5));
+  const lookAt = flight.pos.clone()
+    .addScaledVector(forward, 60)
+    .add(new THREE.Vector3(0, 1.5, 0));
+  camera.up.set(0, 1, 0).applyQuaternion(flight.quat);
+  camera.lookAt(lookAt);
+  camera.up.set(0, 1, 0); // keep horizon stable-ish for readability
+
+  // Sun light follows player for shadow coverage
+  sunLight.target.position.copy(flight.pos);
+  sunLight.position.copy(flight.pos).addScaledVector(sunDir, 2500);
+  skyDome.position.copy(flight.pos);
+}
+
+// =========================================================================
+//  GPU PARTICLE SYSTEM — explosions & contrails on the GPU
+// =========================================================================
+// Particles are simulated entirely in the vertex shader:
+// each particle has origin, velocity, birth time, seed. Position is computed
+// as origin + v*t + 0.5*g*t^2 on the GPU. No CPU per-particle work.
+const MAX_PARTICLES = 20000;
+const particleState = {
+  cursor: 0,
+  // attributes
+  origin: new Float32Array(MAX_PARTICLES * 3),
+  velocity: new Float32Array(MAX_PARTICLES * 3),
+  data: new Float32Array(MAX_PARTICLES * 4), // birth, lifetime, size, seed
+  color: new Float32Array(MAX_PARTICLES * 3),
+  // life tracking on CPU only for recycling (one float per particle)
+  lifeEnd: new Float32Array(MAX_PARTICLES),
+};
+
+const pGeo = new THREE.BufferGeometry();
+pGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_PARTICLES * 3), 3)); // dummy, shader uses origin
+pGeo.setAttribute('aOrigin',   new THREE.BufferAttribute(particleState.origin, 3));
+pGeo.setAttribute('aVelocity', new THREE.BufferAttribute(particleState.velocity, 3));
+pGeo.setAttribute('aData',     new THREE.BufferAttribute(particleState.data, 4));
+pGeo.setAttribute('aColor',    new THREE.BufferAttribute(particleState.color, 3));
+pGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e7);
+
+const pMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 },
+    uPixelRatio: { value: renderer.getPixelRatio() },
+    uTex: { value: makeParticleTexture() },
+  },
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: /* glsl */`
+    attribute vec3 aOrigin;
+    attribute vec3 aVelocity;
+    attribute vec4 aData;   // x: birth, y: lifetime, z: size, w: seed
+    attribute vec3 aColor;
+    uniform float uTime;
+    uniform float uPixelRatio;
+    varying vec3 vColor;
+    varying float vAlpha;
+    void main() {
+      float age = uTime - aData.x;
+      float life = aData.y;
+      if (age < 0.0 || age > life) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // cull offscreen
+        gl_PointSize = 0.0;
+        vAlpha = 0.0;
+        return;
+      }
+      float t = age;
+      float k = age / life;
+      // ballistic with drag
+      float drag = 1.0 - exp(-t * 1.6);
+      vec3 pos = aOrigin + aVelocity * drag * 1.4;
+      pos.y -= 4.9 * t * t * 0.35;               // gravity
+      pos.x += sin(t * 3.0 + aData.w * 6.28) * t * 2.0; // turbulence
+      pos.z += cos(t * 2.4 + aData.w * 6.28) * t * 2.0;
+      vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+      gl_Position = projectionMatrix * mv;
+      float size = aData.z * (1.0 + k * 2.5);
+      gl_PointSize = size * uPixelRatio * (300.0 / -mv.z);
+      // color: hot → cool over life
+      vec3 hot = vec3(1.0, 0.85, 0.4);
+      vec3 mid = aColor;
+      vec3 cool = vec3(0.15, 0.15, 0.18);
+      vColor = k < 0.25 ? mix(hot, mid, k / 0.25)
+             : k < 0.6  ? mix(mid, cool, (k - 0.25) / 0.35)
+             : cool;
+      vAlpha = (1.0 - k) * (1.0 - k);
+    }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D uTex;
+    varying vec3 vColor;
+    varying float vAlpha;
+    void main() {
+      vec4 tex = texture2D(uTex, gl_PointCoord);
+      gl_FragColor = vec4(vColor, 1.0) * tex * vAlpha;
+    }`,
+});
+
+function makeParticleTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const ctx = c.getContext('2d');
+  const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.25, 'rgba(255,255,255,0.85)');
+  grad.addColorStop(0.6, 'rgba(255,255,255,0.25)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  return tex;
+}
+
+const particleSystem = new THREE.Points(pGeo, pMat);
+particleSystem.frustumCulled = false;
+scene.add(particleSystem);
+
+let simTime = 0;
+
+function spawnParticle(origin, vel, life, size, color, birth) {
+  const i = particleState.cursor;
+  particleState.cursor = (particleState.cursor + 1) % MAX_PARTICLES;
+  particleState.origin[i*3]   = origin.x;
+  particleState.origin[i*3+1] = origin.y;
+  particleState.origin[i*3+2] = origin.z;
+  particleState.velocity[i*3]   = vel.x;
+  particleState.velocity[i*3+1] = vel.y;
+  particleState.velocity[i*3+2] = vel.z;
+  particleState.data[i*4]   = birth;
+  particleState.data[i*4+1] = life;
+  particleState.data[i*4+2] = size;
+  particleState.data[i*4+3] = Math.random();
+  particleState.color[i*3]   = color.r;
+  particleState.color[i*3+1] = color.g;
+  particleState.color[i*3+2] = color.b;
+  pGeo.attributes.aOrigin.needsUpdate = true;
+  pGeo.attributes.aVelocity.needsUpdate = true;
+  pGeo.attributes.aData.needsUpdate = true;
+  pGeo.attributes.aColor.needsUpdate = true;
+}
+
+// Big explosion: fireball + smoke + sparks, all GPU-simulated
+const EXPLOSION_COLORS = [
+  new THREE.Color(0xff6a1a), new THREE.Color(0xff9a3a),
+  new THREE.Color(0xffca6a), new THREE.Color(0x8a8a8a),
+  new THREE.Color(0x5a5a5a),
+];
+function explode(pos, count = 220, baseColor = 0xff7a2a) {
+  const base = new THREE.Color(baseColor);
+  for (let i = 0; i < count; i++) {
+    const dir = new THREE.Vector3(
+      Math.random()*2-1, Math.random()*2-1, Math.random()*2-1
+    ).normalize();
+    const speed = 20 + Math.random() * 140;
+    const vel = dir.multiplyScalar(speed);
+    vel.y += 30 + Math.random() * 50;
+    const life = 0.8 + Math.random() * 2.2;
+    const size = 6 + Math.random() * 26;
+    const col = base.clone().lerp(
+      EXPLOSION_COLORS[Math.floor(Math.random() * EXPLOSION_COLORS.length)],
+      Math.random() * 0.7);
+    spawnParticle(pos, vel, life, size, col, simTime + Math.random() * 0.15);
+  }
+  // flash light
+  const flash = new THREE.PointLight(baseColor, 40, 900, 1.6);
+  flash.position.copy(pos);
+  scene.add(flash);
+  flashLogs.push({ light: flash, t: 0 });
+}
+const flashLogs = [];
+
+// Continuous engine contrail from player when afterburning
+const contrailAcc = { t: 0 };
+function updateContrail(dt) {
+  if (!flight.alive) return;
+  contrailAcc.t += dt;
+  const rate = flight.afterburner ? 0.012 : 0.05;
+  while (contrailAcc.t > rate) {
+    contrailAcc.t -= rate;
+    const back = new THREE.Vector3(0, 0, 9).applyQuaternion(flight.quat).add(flight.pos);
+    back.x += (Math.random()-0.5) * 2.4;
+    back.y += (Math.random()-0.5) * 2.4;
+    const vel = flight.velocity.clone().multiplyScalar(-0.06);
+    vel.x += (Math.random()-0.5) * 6;
+    vel.y += (Math.random()-0.5) * 6;
+    vel.z += (Math.random()-0.5) * 6;
+    const col = flight.afterburner
+      ? new THREE.Color(0x88aaff) : new THREE.Color(0xcccccc);
+    spawnParticle(back, vel, 1.6 + Math.random(), 3 + Math.random() * 4, col, simTime);
+  }
+}
+
+// =========================================================================
+//  WEAPONS — guns (hitscan tracers) & missiles (homing)
+// =========================================================================
+const tracers = [];
+const tracerGeo = new THREE.BufferGeometry();
+const TRACER_MAX = 400;
+tracerGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRACER_MAX * 6), 3));
+tracerGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(TRACER_MAX * 6), 3));
+const tracerMat = new THREE.LineBasicMaterial({
+  vertexColors: true, transparent: true, opacity: 0.9,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+});
+const tracerLines = new THREE.LineSegments(tracerGeo, tracerMat);
+tracerLines.frustumCulled = false;
+scene.add(tracerLines);
+
+function spawnTracer(from, to, color) {
+  tracers.push({ from: from.clone(), to: to.clone(), life: 0.09, color: color.clone() });
+}
+
+const guns = { cooldown: 0 };
+function fireGuns() {
+  if (!flight.alive || guns.cooldown > 0 || flight.gunHeat > 1) return;
+  guns.cooldown = 0.075;
+  flight.gunHeat = Math.min(1.2, flight.gunHeat + 0.045);
+  const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(flight.quat);
+  const right   = new THREE.Vector3(1, 0, 0).applyQuaternion(flight.quat);
+  const up      = new THREE.Vector3(0, 1, 0).applyQuaternion(flight.quat);
+  for (const side of [-1, 1]) {
+    const muzzle = flight.pos.clone()
+      .addScaledVector(forward, 8)
+      .addScaledVector(right, side * 3.4)
+      .addScaledVector(up, -0.4);
+    const spread = 0.012;
+    const aim = forward.clone()
+      .addScaledVector(right, (Math.random()-0.5) * spread * 2)
+      .addScaledVector(up, (Math.random()-0.5) * spread * 2)
+      .normalize();
+    const end = muzzle.clone().addScaledVector(aim, 1400);
+    // hit test vs enemies & tanks
+    let hitSomething = false;
+    for (const e of enemies) {
+      if (!e.alive) continue;
+      const toE = e.group.position.clone().sub(muzzle);
+      const t = toE.dot(aim);
+      if (t < 0 || t > 1400) continue;
+      const closest = muzzle.clone().addScaledVector(aim, t);
+      if (closest.distanceTo(e.group.position) < 14) {
+        end.copy(closest);
+        damageEnemy(e, 4);
+        hitSomething = true;
+        break;
+      }
+    }
+    if (!hitSomething) {
+      for (const tk of tanks) {
+        if (!tk.alive) continue;
+        const toT = tk.group.position.clone().sub(muzzle);
+        const t = toT.dot(aim);
+        if (t < 0 || t > 1400) continue;
+        const closest = muzzle.clone().addScaledVector(aim, t);
+        if (closest.distanceTo(tk.group.position) < 12) {
+          end.copy(closest);
+          damageTank(tk, 3);
+          hitSomething = true;
+          break;
+        }
+      }
+    }
+    spawnTracer(muzzle, end, new THREE.Color(0xffee88));
+  }
+  // muzzle flash particles
+  const forward2 = new THREE.Vector3(0, 0, -1).applyQuaternion(flight.quat);
+  const mpos = flight.pos.clone().addScaledVector(forward2, 10);
+  for (let i = 0; i < 3; i++) {
+    spawnParticle(mpos,
+      forward2.clone().multiplyScalar(120 + Math.random()*80),
+      0.12, 5 + Math.random()*4, new THREE.Color(0xffdd88), simTime);
+  }
+}
+
+// --- Missiles ---
+const missiles = [];
+function buildMissileMesh() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 3.4, 8), MAT.missile);
+  body.rotation.x = Math.PI / 2;
+  g.add(body);
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.35, 1.0, 8), MAT.jetAccent);
+  nose.rotation.x = -Math.PI / 2;
+  nose.position.z = -2.2;
+  g.add(nose);
+  const flame = new THREE.Mesh(
+    new THREE.ConeGeometry(0.3, 2.4, 8),
+    new THREE.MeshBasicMaterial({ color: 0x88aaff, transparent: true, opacity: 0.9,
+      blending: THREE.AdditiveBlending, depthWrite: false }));
+  flame.rotation.x = Math.PI / 2;
+  flame.position.z = 2.8;
+  g.add(flame);
+  return g;
+}
+
+function fireMissile(from, dir, target, hostile) {
+  const mesh = buildMissileMesh();
+  mesh.position.copy(from);
+  scene.add(mesh);
+  missiles.push({
+    mesh,
+    pos: from.clone(),
+    vel: dir.clone().normalize().multiplyScalar(220),
+    target,            // object with .group.position or null
+    hostile,
+    life: 14,
+    turnRate: hostile ? 1.6 : 2.4,
+  });
+}
+
+function firePlayerMissile() {
+  if (!flight.alive || flight.missiles <= 0) return;
+  // find best target in front cone
+  const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(flight.quat);
+  let best = null, bestDot = 0.86; // ~30° cone
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    const to = e.group.position.clone().sub(flight.pos).normalize();
+    const d = to.dot(forward);
+    if (d > bestDot) { bestDot = d; best = e; }
+  }
+  if (!best) {
+    for (const tk of tanks) {
+      if (!tk.alive) continue;
+      const to = tk.group.position.clone().sub(flight.pos).normalize();
+      const d = to.dot(forward);
+      if (d > bestDot) { bestDot = d; best = tk; }
+    }
+  }
+  flight.missiles--;
+  const start = flight.pos.clone().addScaledVector(forward, 6).add(new THREE.Vector3(0,-1.5,0));
+  fireMissile(start, forward, best, false);
+  showMsg(best ? '🔒 MISSILE AWAY — LOCK' : 'MISSILE AWAY — NO LOCK', false);
+}
+
+function updateMissiles(dt) {
+  for (let i = missiles.length - 1; i >= 0; i--) {
+    const m = missiles[i];
+    m.life -= dt;
+    // homing
+    let targetPos = null;
+    if (m.target && m.target.alive && m.target.group) {
+      targetPos = m.target.group.position;
+    } else if (m.hostile && flight.alive) {
+      targetPos = flight.pos;
+    }
+    if (targetPos) {
+      const desired = targetPos.clone().sub(m.pos).normalize().multiplyScalar(m.vel.length());
+      m.vel.lerp(desired, Math.min(1, dt * m.turnRate));
+    }
+    m.pos.addScaledVector(m.vel, dt);
+    m.mesh.position.copy(m.pos);
+    const look = m.pos.clone().add(m.vel);
+    m.mesh.lookAt(look);
+    // exhaust particles
+    if (Math.random() < 0.7) {
+      const back = m.pos.clone().addScaledVector(m.vel.clone().normalize(), -2.5);
+      spawnParticle(back,
+        m.vel.clone().multiplyScalar(-0.08).add(new THREE.Vector3(
+          (Math.random()-0.5)*8, (Math.random()-0.5)*8, (Math.random()-0.5)*8)),
+        0.7, 4 + Math.random()*3, new THREE.Color(0x99bbff), simTime);
+    }
+    // proximity detonation
+    let boom = false;
+    if (m.hostile && flight.alive) {
+      if (m.pos.distanceTo(flight.pos) < 16) {
+        boom = true;
+        damagePlayer(26);
+      }
+    } else {
+      for (const e of enemies) {
+        if (e.alive && m.pos.distanceTo(e.group.position) < 18) {
+          boom = true; damageEnemy(e, 60); break;
+        }
+      }
+      if (!boom) for (const tk of tanks) {
+        if (tk.alive && m.pos.distanceTo(tk.group.position) < 16) {
+          boom = true; damageTank(tk, 60); break;
+        }
+      }
+    }
+    if (m.pos.y < 2) boom = true;
+    if (boom || m.life <= 0) {
+      explode(m.pos.clone(), boom ? 120 : 30, 0xffaa44);
+      scene.remove(m.mesh);
+      missiles.splice(i, 1);
+    }
+  }
+}
+
+// =========================================================================
+//  ENEMIES — dogfight AI jets
+// =========================================================================
+const enemies = [];
+function spawnEnemy() {
+  const angle = Math.random() * Math.PI * 2;
+  const dist = 1400 + Math.random() * 1600;
+  const pos = new THREE.Vector3(
+    flight.pos.x + Math.cos(angle) * dist,
+    300 + Math.random() * 700,
+    flight.pos.z + Math.sin(angle) * dist);
+  const group = buildJet(MAT.enemyJet, MAT.jetDark);
+  group.position.copy(pos);
+  scene.add(group);
+  const e = {
+    group,
+    pos,
+    quat: new THREE.Quaternion(),
+    speed: 150 + Math.random() * 60,
+    hull: 100,
+    alive: true,
+    fireCd: 1 + Math.random() * 3,
+    missileCd: 6 + Math.random() * 8,
+    state: 'patrol',
+    wanderT: 0,
+    wanderDir: new THREE.Vector3(Math.random()-0.5, (Math.random()-0.5)*0.3, Math.random()-0.5).normalize(),
+  };
+  enemies.push(e);
+  return e;
+}
+for (let i = 0; i < 5; i++) spawnEnemy();
+
+function damageEnemy(e, dmg) {
+  if (!e.alive) return;
+  e.hull -= dmg;
+  spawnTracer(e.group.position.clone(), e.group.position.clone().add(new THREE.Vector3(0,4,0)), new THREE.Color(0xff4444));
+  if (e.hull <= 0) {
+    e.alive = false;
+    explode(e.group.position.clone(), 260, 0xff7a2a);
+    scene.remove(e.group);
+    showMsg('🗡 ENEMY DOWN', false);
+    setTimeout(() => { if (flight.alive) spawnEnemy(); }, 4000);
+  }
+}
+
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _m = new THREE.Matrix4();
+function updateEnemies(dt) {
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    const toPlayer = _v1.copy(flight.pos).sub(e.group.position);
+    const dist = toPlayer.length();
+    toPlayer.normalize();
+
+    // Desired direction: pursue player when close, wander otherwise
+    const desired = _v2.set(0, 0, 0);
+    if (dist < 2600 && flight.alive) {
+      desired.copy(toPlayer);
+      // lead pursuit a bit
+      desired.addScaledVector(flight.velocity, 0.4 / Math.max(dist, 1)).normalize();
+      // break off if too close (avoid ramming)
+      if (dist < 130) {
+        desired.x += (Math.random()-0.5) * 2;
+        desired.y += 0.6;
+        desired.z += (Math.random()-0.5) * 2;
+        desired.normalize();
+      }
+    } else {
+      e.wanderT -= dt;
+      if (e.wanderT <= 0) {
+        e.wanderT = 2 + Math.random() * 4;
+        e.wanderDir.set(Math.random()-0.5, (Math.random()-0.5)*0.4, Math.random()-0.5).normalize();
+      }
+      desired.copy(e.wanderDir);
+      // stay in bounds
+      if (Math.abs(e.group.position.x) > WORLD - 800 || Math.abs(e.group.position.z) > WORLD - 800) {
+        desired.set(-e.group.position.x, 0, -e.group.position.z).normalize();
+      }
+      if (e.group.position.y < 120) desired.y = Math.abs(desired.y) + 0.4;
+      if (e.group.position.y > 1600) desired.y = -Math.abs(desired.y) - 0.2;
+      desired.normalize();
+    }
+
+    // Current forward
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(e.group.quaternion);
+    // Rotate toward desired (limited turn rate)
+    const turn = Math.min(1, dt * (dist < 2600 ? 1.1 : 0.5));
+    fwd.lerp(desired, turn).normalize();
+    const lookM = _m.lookAt(new THREE.Vector3(0,0,0), fwd.clone().negate(), new THREE.Vector3(0,1,0));
+    e.group.quaternion.setFromRotationMatrix(lookM);
+
+    // Move
+    e.group.position.addScaledVector(fwd, e.speed * dt);
+    e.group.position.y = Math.max(40, e.group.position.y);
+
+    // Weapons
+    e.fireCd -= dt;
+    e.missileCd -= dt;
+    if (dist < 1500 && flight.alive) {
+      const aimDot = fwd.dot(toPlayer);
+      if (e.fireCd <= 0 && aimDot > 0.97) {
+        e.fireCd = 0.12 + Math.random() * 0.1;
+        // enemy gun tracer with slight inaccuracy → chance to damage player
+        const spread = 0.02;
+        const aim = toPlayer.clone()
+          .add(new THREE.Vector3((Math.random()-0.5)*spread, (Math.random()-0.5)*spread, (Math.random()-0.5)*spread))
+          .normalize();
+        const from = e.group.position.clone().addScaledVector(fwd, 8);
+        const hitChance = 0.32;
+        const end = from.clone().addScaledVector(aim, dist);
+        if (Math.random() < hitChance) {
+          end.copy(flight.pos);
+          damagePlayer(2.2);
+        }
+        spawnTracer(from, end, new THREE.Color(0xff6644));
+      }
+      if (e.missileCd <= 0 && dist > 500 && dist < 2400 && aimDot > 0.93) {
+        e.missileCd = 9 + Math.random() * 8;
+        fireMissile(e.group.position.clone().addScaledVector(fwd, 6), fwd, null, true);
+        showMsg('⚠ MISSILE INBOUND — BARREL ROLL (B)!', true);
+      }
+    }
+  }
+}
+
+// =========================================================================
+//  TANKS — ground targets for nose-dive bombing
+// =========================================================================
+const tanks = [];
+function buildTank() {
+  const g = new THREE.Group();
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(7, 2.4, 10), MAT.tankBody);
+  hull.position.y = 1.8;
+  hull.castShadow = true;
+  g.add(hull);
+  const turret = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.6, 1.6, 10), MAT.tankBody);
+  turret.position.y = 3.6;
+  turret.castShadow = true;
+  g.add(turret);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 7, 8), MAT.tankTrack);
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0, 3.8, -5);
+  g.add(barrel);
+  for (const sx of [-1, 1]) {
+    const track = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.6, 11), MAT.tankTrack);
+    track.position.set(sx * 4, 0.9, 0);
+    g.add(track);
+  }
+  return g;
+}
+function spawnTank() {
+  // place on a street corner, not inside a building
+  let x, z, tries = 0;
+  do {
+    x = (Math.floor(Math.random() * 30) - 15) * BLOCK;
+    z = (Math.floor(Math.random() * 30) - 15) * BLOCK;
+    tries++;
+  } while (tries < 40 && buildings.some(b =>
+    Math.abs(b.x - x) < b.w && Math.abs(b.z - z) < b.d));
+  const group = buildTank();
+  group.position.set(x + BLOCK/2, 0, z + BLOCK/2);
+  group.rotation.y = Math.random() * Math.PI * 2;
+  scene.add(group);
+  tanks.push({ group, alive: true, hull: 100 });
+}
+for (let i = 0; i < 14; i++) spawnTank();
+
+function damageTank(tk, dmg) {
+  if (!tk.alive) return;
+  tk.hull -= dmg;
+  if (tk.hull <= 0) {
+    tk.alive = false;
+    explode(tk.group.position.clone().add(new THREE.Vector3(0, 2, 0)), 220, 0xff8833);
+    scene.remove(tk.group);
+    showMsg('💣 TANK DESTROYED', false);
+  }
+}
+
+// Tank return fire (flak) when player is low & near
+function updateTanks(dt) {
+  for (const tk of tanks) {
+    if (!tk.alive) continue;
+    const d = tk.group.position.distanceTo(flight.pos);
+    if (d < 900 && flight.alive && flight.pos.y < 500 && Math.random() < dt * 0.6) {
+      // flak burst near player
+      const from = tk.group.position.clone().add(new THREE.Vector3(0, 4, 0));
+      const aim = flight.pos.clone().sub(from).normalize();
+      aim.x += (Math.random()-0.5)*0.06;
+      aim.y += (Math.random()-0.5)*0.06;
+      aim.z += (Math.random()-0.5)*0.06;
+      const end = from.clone().addScaledVector(aim.normalize(), d);
+      spawnTracer(from, end, new THREE.Color(0xffaa33));
+      if (Math.random() < 0.25) damagePlayer(1.6);
+      // flak puff at end
+      for (let i = 0; i < 6; i++) {
+        spawnParticle(end,
+          new THREE.Vector3((Math.random()-0.5)*30, Math.random()*30, (Math.random()-0.5)*30),
+          0.8, 8 + Math.random()*8, new THREE.Color(0x333333), simTime);
+      }
+    }
+  }
+}
+
+// =========================================================================
+//  PLAYER DAMAGE & UI
+// =========================================================================
+function damagePlayer(dmg) {
+  if (!flight.alive) return;
+  flight.hull -= dmg;
+  if (flight.hull <= 0) {
+    flight.hull = 0;
+    flight.alive = false;
+    explode(flight.pos.clone(), 400, 0xff7a2a);
+    playerJet.visible = false;
+    showMsg('💥 SHOT DOWN — press R to restart', true);
+  }
+}
+
+const hud = {
+  speed: document.getElementById('hud-speed'),
+  alt: document.getElementById('hud-alt'),
+  thr: document.getElementById('hud-thr'),
+  hull: document.getElementById('hud-hull'),
+  enemies: document.getElementById('hud-enemies'),
+  missiles: document.getElementById('hud-missiles'),
+  msg: document.getElementById('hud-msg'),
+  sun: document.getElementById('hud-sun'),
+};
+let msgTimer = 0;
+function showMsg(text, warn) {
+  hud.msg.textContent = text;
+  hud.msg.className = 'corner bl' + (warn ? ' warn' : '');
+  msgTimer = 3;
+}
+
+function updateHUD(dt) {
+  hud.speed.textContent = `SPD ${Math.round(flight.speed * 3.6)} km/h`;
+  hud.alt.textContent = `ALT ${Math.round(flight.pos.y)} m`;
+  hud.thr.textContent = `THR ${Math.round(flight.throttle * 100)}%${flight.afterburner ? ' AB' : ''}`;
+  hud.hull.textContent = `HULL ${Math.max(0, Math.round(flight.hull))}%`;
+  hud.hull.className = flight.hull < 35 ? 'big warn' : 'big';
+  hud.enemies.textContent = `ENEMIES ${enemies.filter(e => e.alive).length}`;
+  hud.missiles.textContent = `MSL ${flight.missiles}`;
+  if (msgTimer > 0) {
+    msgTimer -= dt;
+    if (msgTimer <= 0) hud.msg.textContent = '';
+  }
+  const el = THREE.MathUtils.radToDeg(sunElevation);
+  const az = ((THREE.MathUtils.radToDeg(sunAzimuth) % 360) + 360) % 360;
+  hud.sun.textContent = `SUN ${el.toFixed(1)}° / AZ ${az.toFixed(0)}°`;
+}
+
+// =========================================================================
+//  TRACER RENDER UPDATE
+// =========================================================================
+function updateTracers(dt) {
+  const pos = tracerGeo.attributes.position.array;
+  const col = tracerGeo.attributes.color.array;
+  let n = 0;
+  for (let i = tracers.length - 1; i >= 0; i--) {
+    const t = tracers[i];
+    t.life -= dt;
+    if (t.life <= 0) { tracers.splice(i, 1); continue; }
+    if (n >= TRACER_MAX) break;
+    pos[n*6]   = t.from.x; pos[n*6+1] = t.from.y; pos[n*6+2] = t.from.z;
+    pos[n*6+3] = t.to.x;   pos[n*6+4] = t.to.y;   pos[n*6+5] = t.to.z;
+    const a = Math.min(1, t.life / 0.09);
+    col[n*6]   = t.color.r * a; col[n*6+1] = t.color.g * a; col[n*6+2] = t.color.b * a;
+    col[n*6+3] = t.color.r * a; col[n*6+4] = t.color.g * a; col[n*6+5] = t.color.b * a;
+    n++;
+  }
+  tracerGeo.setDrawRange(0, n * 2);
+  tracerGeo.attributes.position.needsUpdate = true;
+  tracerGeo.attributes.color.needsUpdate = true;
+}
+
+// =========================================================================
+//  EXPLOSION FLASH LIGHTS
+// =========================================================================
+function updateFlashes(dt) {
+  for (let i = flashLogs.length - 1; i >= 0; i--) {
+    const f = flashLogs[i];
+    f.t += dt;
+    f.light.intensity = Math.max(0, 40 * (1 - f.t * 3.5));
+    if (f.t > 0.3) {
+      scene.remove(f.light);
+      flashLogs.splice(i, 1);
+    }
+  }
+}
+
+// =========================================================================
+//  MAIN LOOP
+// =========================================================================
+const clock = new THREE.Clock();
+let started = false;
+
+const startScreen = document.getElementById('start-screen');
+startScreen.addEventListener('click', () => {
+  startScreen.classList.add('hidden');
+  renderer.domElement.requestPointerLock();
+  started = true;
+});
+renderer.domElement.addEventListener('click', () => {
+  if (started && !document.pointerLockElement) renderer.domElement.requestPointerLock();
+});
+
+addEventListener('keydown', e => {
+  if (e.code === 'KeyR' && !flight.alive) location.reload();
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+});
+
+// Motion blur intensity scales with speed (more blur when faster)
+function updateMotionBlur() {
+  const speedFactor = THREE.MathUtils.clamp((flight.speed - 100) / 360, 0, 1);
+  afterimagePass.uniforms.damp.value = 0.55 + speedFactor * 0.35;
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  simTime += dt;
+
+  if (started) {
+    updateFlight(dt);
+    updateEnemies(dt);
+    updateTanks(dt);
+    updateMissiles(dt);
+    updateContrail(dt);
+    if (keys['Space']) fireGuns();
+    guns.cooldown -= dt;
+    flight.gunHeat = Math.max(0, flight.gunHeat - dt * 0.35);
+    updateHUD(dt);
+  }
+
+  updateTracers(dt);
+  updateFlashes(dt);
+  updateMotionBlur();
+
+  pMat.uniforms.uTime.value = simTime;
+
+  composer.render();
+}
+animate();
+
+// Slow day cycle so the sky visibly changes with sun position
+// (full cycle ~10 minutes; sun moves across the sky)
+setInterval(() => {
+  sunAzimuth += 0.002;
+  sunElevation += Math.sin(sunAzimuth) * 0.0006;
+  sunElevation = THREE.MathUtils.clamp(sunElevation, -0.15, 1.2);
+  updateSun();
+  // refresh PBR env map occasionally so reflections track the sky
+  if (Math.random() < 0.02) {
+    const old = scene.environment;
+    scene.environment = makeEnvMap();
+    if (old) old.dispose();
+  }
+}, 100);
+</script>
+</body>
+</html>
